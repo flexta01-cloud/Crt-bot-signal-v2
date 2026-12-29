@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<meta name="description" content="CRT Signal Bot V2 with diagnostics and multi-timeframe confirmation.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>CRT Signal Bot V2</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#131f32;--panel2:#1a2940;--line:#2a3b55;--txt:#edf3fb;--muted:#9aabc1;--green:#35d39a;--red:#ff6b78;--amber:#ffc66d;--blue:#7db7ff}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(160deg,#0b1220,#101b2d);color:var(--txt);font:15px system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:22px 16px 14px;max-width:980px;margin:auto}h1{font-size:23px;margin:0 0 5px}header p{color:var(--muted);margin:0;font-size:13px}
+main{max-width:980px;margin:auto;padding:0 14px 40px}.toolbar,.panel,.market{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
+.toolbar{display:flex;gap:9px;flex-wrap:wrap;align-items:center}button{border:0;border-radius:11px;padding:12px 15px;font-weight:700;background:var(--blue);color:#071322}button.secondary{background:var(--panel2);color:var(--txt);border:1px solid var(--line)}button.stop{background:#482632;color:#ffdce0}
+.status{margin-left:auto;color:var(--muted);font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}.market h3{margin:0;font-size:16px}.price{font-size:22px;font-weight:750;margin:8px 0}.muted{color:var(--muted);font-size:12px}.pill{display:inline-block;border-radius:30px;padding:4px 8px;font-size:11px;background:#26364d;color:#c7d7ed}.pill.good{background:#123c35;color:#9ff1d4}.pill.bad{background:#482632;color:#ffdce0}.pill.warn{background:#493b24;color:#ffe0a6}
+h2{font-size:17px;margin:0 0 10px}.marketline{display:flex;justify-content:space-between;gap:8px;align-items:center}.checks{display:grid;grid-template-columns:1fr auto;gap:7px;font-size:13px;margin-top:10px}.pass{color:var(--green)}.fail{color:var(--red)}.neutral{color:var(--muted)}.signal{border-left:3px solid var(--green);padding:10px;background:#102c2b;border-radius:8px;margin-top:9px}.signal.sell{border-color:var(--red);background:#321d2a}.signal strong{font-size:16px}.empty{color:var(--muted);font-size:13px;padding:10px 0}.foot{color:var(--muted);font-size:11px;line-height:1.5;margin-top:16px}.smallbtn{padding:8px 10px;font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>CRT Signal Bot <span class="pill">V2</span></h1><p>Multi-market scanner · Diagnostics · Manual execution only</p></header>
+<main>
+<section class="toolbar">
+<button id="start">Start scanning</button><button id="stop" class="stop">Stop</button><button id="once" class="secondary">Scan once</button>
+<span class="status" id="status">Stopped</span>
+</section>
+<section class="panel">
+<div class="marketline"><h2>Scanner settings</h2><span class="pill">Minimum score: 85/100</span></div>
+<div class="muted">Markets: XAUUSD · NAS100 (USTEC proxy) · US500 · EURUSD | Scan interval: 30 seconds while this page is open</div>
+<div class="muted" style="margin-top:6px">Near-qualified setups (60–84) are observations only, not trade signals.</div>
+</section>
+<section><h2>Market diagnostics</h2><div class="grid" id="markets"></div></section>
+<section class="panel"><h2>Qualified signals</h2><div id="signals" class="empty">No qualified signals yet. Start scanning to begin.</div></section>
+<section class="panel"><h2>Near-qualified setups</h2><div id="near" class="empty">No near-qualified setups yet.</div></section>
+<section class="panel"><h2>Recent scanner events</h2><div id="events" class="empty">No events yet.</div></section>
+<p class="foot">Educational decision-support software, not financial advice. Data may be indicative and may differ from your Headway quotes, spreads and contract specifications. NAS100 is represented by USTEC where supported. Verify every setup on your broker chart. No orders are placed. Scanning stops when the app is closed or suspended.</p>
+</main>
+<script>
+const API='https://biquote.io/api';
+const MARKETS=[{name:'XAUUSD',symbol:'XAUUSD'},{name:'NAS100',symbol:'USTEC'},{name:'US500',symbol:'US500'},{name:'EURUSD',symbol:'EURUSD'}];
+const MIN_SCORE=85, NEAR_SCORE=60, SCAN_MS=30000;
+let timer=null, busy=false, lastSignals=new Set(), eventLog=[];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function event(msg,type='info'){eventLog.unshift({msg,time:new Date().toLocaleTimeString(),type});eventLog=eventLog.slice(0,12);$('events').innerHTML=eventLog.map(e=>`<div class="muted" style="margin:5px 0"><b>${e.time}</b> · ${esc(e.msg)}</div>`).join('')}
+function setStatus(s){$('status').textContent=s}
+function renderMarket(m){const el=document.getElementById('m-'+m.symbol);if(!el)return;el.innerHTML=`<div class="marketline"><h3>${m.name}</h3><span class="pill ${m.health==='OK'?'good':m.health==='Loading'?'warn':'bad'}">${esc(m.health)}</span></div><div class="price">${m.price?esc(m.price):'--'}</div><div class="muted">${esc(m.detail||'Waiting for scan')}</div>${m.diag?`<div class="checks">${m.diag.map(d=>`<span class="${d.pass?'pass':'fail'}">${d.pass?'✓':'✕'} ${esc(d.name)}</span><span class="${d.pass?'pass':'fail'}">${d.pass?'PASS':'FAIL'}</span>`).join('')}</div><div class="muted" style="margin-top:9px">Confluence score: <b>${m.score}/100</b> · ${esc(m.reason||'')}</div>`:''}`}
+function initCards(){$('markets').innerHTML=MARKETS.map(m=>`<article class="market" id="m-${m.symbol}"><div class="marketline"><h3>${m.name}</h3><span class="pill warn">Waiting</span></div><div class="price">--</div><div class="muted">No scan yet</div></article>`).join('')}
+async function jsonFetch(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function getBars(symbol,tf,limit=100){
+  // Biquote candle endpoint used by the V1 prototype.
+  const data=await jsonFetch(`${API}/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${tf}&limit=${limit}`);
+  const rows=Array.isArray(data)?data:(data.candles||data.data||[]);
+  return rows.filter(x=>!x.isOpen).map(x=>({t:Number(x.openTime??x.time??x.timestamp),o:Number(x.open),h:Number(x.high),l:Number(x.low),c:Number(x.close)})).filter(x=>[x.o,x.h,x.l,x.c].every(Number.isFinite)).sort((a,b)=>a.t-b.t);
+}
+async function getQuote(symbol){const d=await jsonFetch(`${API}/quote?symbol=${encodeURIComponent(symbol)}`);const q=d.quote||d.data||d;return Number(q.price??q.bid??q.last??q.close)}
+function candleBias(h4){const c=h4.at(-1);return c.c>c.o?'BUY':c.c<c.o?'SELL':null}
+function analyze(h4,h1,m15,m5){
+ const diag=[];let score=0;const add=(name,pass,pts,detail)=>{diag.push({name,pass,detail});if(pass)score+=pts};
+ const enough=h4.length>=3&&h1.length>=4&&m15.length>=8&&m5.length>=8;
+ if(!enough)return {score:0,diag:[{name:'Candle history available',pass:false,detail:'Insufficient closed candles'}],reason:'Not enough closed candles',signal:null};
+ const bias=candleBias(h4);add('H4 directional bias',!!bias,10,bias||'Neutral');
+ // H1 three-candle CRT: candle 2 is the range candle; candle 3 sweeps one side and closes back inside.
+ const a=h1.at(-3),range=h1.at(-2),sweep=h1.at(-1);
+ const bullishSweep=sweep.l<range.l&&sweep.c>range.l&&sweep.c<range.h;
+ const bearishSweep=sweep.h>range.h&&sweep.c<range.h&&sweep.c>range.l;
+ const direction=bullishSweep?'BUY':bearishSweep?'SELL':null;
+ const aligned=!!direction&&direction===bias;
+ add('H1 three-candle CRT sweep',!!direction,25,direction||'No sweep and reclaim');
+ add('CRT direction aligns with H4',aligned,10,aligned?'Aligned':'Not aligned');
+ // M15 displacement and structure shift: close breaks recent swing and body is larger than recent mean body.
+ const recent15=m15.slice(-7,-1),last15=m15.at(-1);
+ const meanBody=recent15.reduce((s,c)=>s+Math.abs(c.c-c.o),0)/Math.max(1,recent15.length);
+ const displacement=Math.abs(last15.c-last15.o)>meanBody*1.25;
+ const mss=direction==='BUY'?last15.c>Math.max(...recent15.slice(0,-1).map(c=>c.h)):direction==='SELL'?last15.c<Math.min(...recent15.slice(0,-1).map(c=>c.l)):false;
+ add('M15 displacement',displacement,15,displacement?'Strong body':'No displacement');
+ add('M15 market structure shift',mss,15,mss?'Structure break':'No confirmed break');
+ // M5 fair value gap and return into its zone.
+ const c0=m5.at(-5),c2=m5.at(-3),latest=m5.at(-1);
+ const bullFvg=direction==='BUY'&&c2.l>c0.h;
+ const bearFvg=direction==='SELL'&&c2.h<c0.l;
+ const fvg=bullFvg||bearFvg;
+ const zlo=bullFvg?c0.h:c2.h, zhi=bullFvg?c2.l:c0.l;
+ const price=latest.c,inside=fvg&&latest.l<=zhi&&latest.h>=zlo&&price>=zlo&&price<=zhi;
+ add('M5 fair value gap',fvg,10,fvg?'FVG identified':'No FVG');
+ add('M5 FVG retracement',inside,10,inside?'Price inside FVG':'No retracement into FVG');
+ // Premium/discount relative to the H1 range midpoint.
+ const mid=(range.h+range.l)/2;
+ const pd=direction==='BUY'?price<mid:direction==='SELL'?price>mid:false;
+ add('Premium / discount location',pd,5,pd?'Correct half of range':'Wrong half of range');
+ const core=!!direction&&aligned&&mss&&fvg&&inside;
+ const signal=core&&score>=MIN_SCORE?{direction,entry:price,sl:direction==='BUY'?Math.min(...m15.slice(-5).map(c=>c.l)):Math.max(...m15.slice(-5).map(c=>c.h)),tp1:null,tp2:null,score}:null;
+ if(signal){const risk=Math.abs(signal.entry-signal.sl);if(risk>0){signal.tp1=signal.entry+(direction==='BUY'?1:-1)*risk*2;signal.tp2=signal.entry+(direction==='BUY'?1:-1)*risk*3;}}
+ let reason=signal?'All required confirmations passed':!direction?'No H1 liquidity sweep/reclaim':!aligned?'CRT sweep conflicts with H4 bias':!mss?'Waiting for M15 structure shift':!fvg?'Waiting for M5 FVG':!inside?'Waiting for M5 retracement':score<MIN_SCORE?'Score below 85':'Required confirmation missing';
+ return {score,diag,reason,signal,direction,price};
+}
+async function scanOne(m){
+ const view={name:m.name,symbol:m.symbol,health:'Loading',detail:'Fetching market data',price:null,diag:null,score:0};renderMarket(view);
+ try{
+  const [quote,h4,h1,m15,m5]=await Promise.all([getQuote(m.symbol),getBars(m.symbol,'H4'),getBars(m.symbol,'H1'),getBars(m.symbol,'M15'),getBars(m.symbol,'M5')]);
+  if(!Number.isFinite(quote))throw new Error('Quote returned no usable price');
+  const a=analyze(h4,h1,m15,m5);Object.assign(view,{health:'OK',price:quote,detail:`Closed candles H4 ${h4.length} · H1 ${h1.length} · M15 ${m15.length} · M5 ${m5.length}`,diag:a.diag,score:a.score,reason:a.reason});
+  if(a.signal){const key=m.symbol+a.signal.direction+Math.round(a.signal.entry*10000);if(!lastSignals.has(key)){lastSignals.add(key);showSignal(m.name,a.signal);event(`${m.name}: ${a.signal.direction} qualified at ${a.signal.score}/100`,'good')}}
+  else if(a.score>=NEAR_SCORE){showNear(m.name,a);event(`${m.name}: near-qualified ${a.score}/100`)}
+  renderMarket(view);
+ }catch(e){view.health='ERROR';view.detail=e.message||'Feed error';view.diag=[{name:'Data feed',pass:false,detail:view.detail}];view.reason='Scanner could not evaluate this market';renderMarket(view);event(`${m.name}: ${view.detail}`,'bad')}
+}
+function showSignal(name,s){const el=document.createElement('div');el.className='signal '+(s.direction==='SELL'?'sell':'');el.innerHTML=`<strong>${esc(name)} · ${s.direction}</strong> <span class="pill good">${s.score}/100</span><div class="muted">Entry ${s.entry.toFixed(5)} · SL ${s.sl.toFixed(5)} · TP1 ${s.tp1?.toFixed(5)??'--'} · TP2 ${s.tp2?.toFixed(5)??'--'}</div><div class="muted">Verify on Headway before considering any trade.</div>`;$('signals').prepend(el);if($('signals').classList.contains('empty'))$('signals').classList.remove('empty')}
+function showNear(name,a){const el=document.createElement('div');el.className='muted';el.style.padding='7px 0';el.textContent=`${name}: ${a.score}/100 · ${a.reason}`;$('near').prepend(el);if($('near').classList.contains('empty'))$('near').classList.remove('empty');while($('near').children.length>12)$('near').lastChild.remove()}
+async function scanAll(){if(busy)return;busy=true;setStatus('Scanning…');await Promise.all(MARKETS.map(scanOne));setStatus('Last scan '+new Date().toLocaleTimeString());busy=false}
+$('start').onclick=()=>{if(timer)return;scanAll();timer=setInterval(scanAll,SCAN_MS);event('Scanner started')};
+$('stop').onclick=()=>{if(timer)clearInterval(timer);timer=null;setStatus('Stopped');event('Scanner stopped')};
+$('once').onclick=()=>scanAll();
+initCards();
+if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+</script>
+</body></html>

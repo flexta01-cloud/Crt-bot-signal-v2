@@ -1,0 +1,10 @@
+{
+  "name": "CRT Signal Bot V2",
+  "short_name": "CRT Bot V2",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#101827",
+  "description": "CRT signal scanner with diagnostics"
+}
