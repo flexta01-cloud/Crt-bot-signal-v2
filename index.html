@@ -49,12 +49,17 @@ function renderMarket(m){const el=document.getElementById('m-'+m.symbol);if(!el)
 function initCards(){$('markets').innerHTML=MARKETS.map(m=>`<article class="market" id="m-${m.symbol}"><div class="marketline"><h3>${m.name}</h3><span class="pill warn">Waiting</span></div><div class="price">--</div><div class="muted">No scan yet</div></article>`).join('')}
 async function jsonFetch(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
 async function getBars(symbol,tf,limit=100){
-  // Biquote candle endpoint used by the V1 prototype.
-  const data=await jsonFetch(`${API}/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${tf}&limit=${limit}`);
-  const rows=Array.isArray(data)?data:(data.candles||data.data||[]);
-  return rows.filter(x=>!x.isOpen).map(x=>({t:Number(x.openTime??x.time??x.timestamp),o:Number(x.open),h:Number(x.high),l:Number(x.low),c:Number(x.close)})).filter(x=>[x.o,x.h,x.l,x.c].every(Number.isFinite)).sort((a,b)=>a.t-b.t);
+  // Biquote documented OHLC route: /api/{symbol}/ohlc?interval=...&limit=...
+  const interval={H4:'4h',H1:'1h',M15:'15m',M5:'5m'}[tf]||tf;
+  const data=await jsonFetch(`${API}/${encodeURIComponent(symbol)}/ohlc?interval=${interval}&limit=${limit}`);
+  const rows=Array.isArray(data)?data:(data.bars||data.candles||data.data||[]);
+  return rows.filter(x=>!x.isOpen).map(x=>({t:Date.parse(x.openTime??x.time??x.timestamp)||0,o:Number(x.open),h:Number(x.high),l:Number(x.low),c:Number(x.close)})).filter(x=>[x.o,x.h,x.l,x.c].every(Number.isFinite)).sort((a,b)=>a.t-b.t);
 }
-async function getQuote(symbol){const d=await jsonFetch(`${API}/quote?symbol=${encodeURIComponent(symbol)}`);const q=d.quote||d.data||d;return Number(q.price??q.bid??q.last??q.close)}
+async function getQuote(symbol){
+  // Biquote documented latest tick route: /api/{symbol}; use midpoint for FX/CFD quotes.
+  const q=await jsonFetch(`${API}/${encodeURIComponent(symbol)}`);
+  return Number(q.mid??q.price??q.bid??q.close);
+}
 function candleBias(h4){const c=h4.at(-1);return c.c>c.o?'BUY':c.c<c.o?'SELL':null}
 function analyze(h4,h1,m15,m5){
  const diag=[];let score=0;const add=(name,pass,pts,detail)=>{diag.push({name,pass,detail});if(pass)score+=pts};
